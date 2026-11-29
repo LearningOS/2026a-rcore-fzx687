@@ -5,7 +5,7 @@
 //! `UPSafeCell<OSInodeInner>` -> `OSInode`: for static `ROOT_INODE`,we
 //! need to wrap `OSInodeInner` into `UPSafeCell`
 use super::File;
-use crate::drivers::BLOCK_DEVICE;
+use crate::{drivers::BLOCK_DEVICE, fs::StatMode};
 use crate::mm::UserBuffer;
 use crate::sync::UPSafeCell;
 use alloc::sync::Arc;
@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use bitflags::*;
 use easy_fs::{EasyFileSystem, Inode};
 use lazy_static::*;
-
+use super::Stat;
 /// inode in memory
 /// A wrapper around a filesystem inode
 /// to implement File trait atop
@@ -69,6 +69,15 @@ pub fn list_apps() {
         println!("{}", app);
     }
     println!("**************/");
+}
+
+/// linkat app
+pub fn root_linkat(old_name: &str,new_name: &str) -> isize{
+    ROOT_INODE.linkat(old_name, new_name)
+}
+/// unlinkat app
+pub fn root_unlinkat(name: &str) -> isize{
+    ROOT_INODE.unlinkat(name)
 }
 
 bitflags! {
@@ -155,5 +164,11 @@ impl File for OSInode {
             total_write_size += write_size;
         }
         total_write_size
+    }
+    fn stat(&self) -> Option<Stat> {
+        let inner = self.inner.exclusive_access();
+        let ino = inner.inode.get_inode_id();
+        let modo = StatMode::FILE;
+        Some(Stat { dev: 0, ino: ino as u64, mode: modo, nlink: ROOT_INODE.nlink_count(ino), pad:  [0;7]})
     }
 }

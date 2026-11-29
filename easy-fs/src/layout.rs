@@ -234,7 +234,50 @@ impl DiskInode {
                 }
             });
     }
+    /// Remove the last directory entry and return blocks to deallocate.
+    pub fn clear_one(&mut self, block_device: &Arc<dyn BlockDevice>) -> Vec<u32> {
+        assert!(self.is_dir());
+        let entry_size = DIRENT_SZ as u32;
+        assert!(self.size >= entry_size && self.size % entry_size == 0);
+        let old_blocks = self.data_blocks() as usize;
+        self.size -= entry_size;
+        let last = self.data_blocks() as usize;
+        if old_blocks == last {
+            return Vec::new();
+        }
 
+        let mut released = Vec::new();
+        if last < DIRECT_BOUND {
+            released.push(self.direct[last]);
+        } else if last < INDIRECT1_BOUND {
+            let slot = last - DIRECT_BOUND;
+            let data = get_block_cache(self.indirect1 as usize, Arc::clone(block_device))
+                .lock()
+                .modify(0, |table: &mut IndirectBlock| table[slot]);
+            released.push(data);
+            if slot == 0 {
+                released.push(self.indirect1);
+            }
+        } else {
+            let offset = last - INDIRECT1_BOUND;
+            let outer = offset / INODE_INDIRECT1_COUNT;
+            let inner = offset % INODE_INDIRECT1_COUNT;
+            let sub_table = get_block_cache(self.indirect2 as usize, Arc::clone(block_device))
+                .lock()
+                .modify(0, |table: &mut IndirectBlock| table[outer]);
+            let data = get_block_cache(sub_table as usize, Arc::clone(block_device))
+                .lock()
+                .modify(0, |table: &mut IndirectBlock| table[inner]);
+            released.push(data);
+            if inner == 0 {
+                released.push(sub_table);
+                if outer == 0 {
+                    released.push(self.indirect2);
+                }
+            }
+        }
+        released
+    }
     /// Clear size to zero and return blocks that should be deallocated.
     /// We will clear the block contents to zero later.
     pub fn clear_size(&mut self, block_device: &Arc<dyn BlockDevice>) -> Vec<u32> {

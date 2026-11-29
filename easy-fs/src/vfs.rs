@@ -183,4 +183,111 @@ impl Inode {
         });
         block_cache_sync_all();
     }
+    /// Get inode id
+    pub fn get_inode_id(&self) -> u32{
+        let fs = self.fs.lock();
+        fs.get_inode_id_by_block(self.block_id, self.block_offset)
+    }
+    /// linkat app
+    pub fn linkat(&self, old_name: &str, new_name: &str)-> isize {
+        if let Some(inode) = self.find(old_name) {
+            let inode_id= inode.get_inode_id();
+            let mut fs = self.fs.lock();
+            self.modify_disk_inode(|root_inode| {
+                // append file in the dirent
+                let file_count = (root_inode.size as usize) / DIRENT_SZ;
+                let new_size = (file_count + 1) * DIRENT_SZ;
+                // increase size
+                self.increase_size(new_size as u32, root_inode, &mut fs);
+                // write dirent
+                let dirent = DirEntry::new(new_name, inode_id);
+                root_inode.write_at(
+                    file_count * DIRENT_SZ,
+                    dirent.as_bytes(),
+                    &self.block_device,
+                );
+            });
+            block_cache_sync_all();
+            0
+        }else {
+            -1
+        }
+    } 
+    /// get the number of nlink
+    fn count_nlink(&self, inode_id: u32, disk_inode: &DiskInode) -> u32 {
+        // assert it is a directory
+        assert!(disk_inode.is_dir());
+        let file_count = disk_inode.size as usize / DIRENT_SZ;
+        let mut dirent = DirEntry::empty();
+        let mut nlink = 0;
+        for i in 0..file_count {
+            assert_eq!(
+                disk_inode.read_at(DIRENT_SZ * i, dirent.as_bytes_mut(), &self.block_device),
+                DIRENT_SZ,
+            );
+            if dirent.inode_id() == inode_id {
+                nlink += 1;
+            }
+        }
+        nlink
+    }
+    /// get the number of nlink
+    pub fn nlink_count(&self, inode_id: u32) -> u32{
+        self.modify_disk_inode(|root_inode|{
+            self.count_nlink(inode_id, &root_inode)
+        })
+    }
+    fn remove_dir_entry(&self, name: &str) -> bool {
+        let mut fs = self.fs.lock();
+        let released = self.modify_disk_inode(|root_inode|{
+            let count = root_inode.size as usize / DIRENT_SZ;
+            let mut dirent = DirEntry::empty();
+            let index = (0..count).find(|&i| {
+                assert_eq!(
+                    root_inode.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device),
+                    DIRENT_SZ
+                );
+                dirent.name() == name
+            })?;
+            let last = count - 1;
+            if index != last {
+                 assert_eq!(
+                    root_inode.read_at(last * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device),
+                    DIRENT_SZ
+                );
+                assert_eq!(
+                    root_inode.write_at(index * DIRENT_SZ, dirent.as_bytes(), &self.block_device),
+                    DIRENT_SZ
+                );
+            }
+            Some(root_inode.clear_one(&self.block_device))
+        });
+        let Some(blocks) = released else {
+            return false;
+        };
+        for block_id in blocks {
+            fs.dealloc_data(block_id);
+        }
+        true
+    }
+    /// unlinkat app
+    pub fn unlinkat(&self, name: &str) -> isize{
+        if let Some(inode) = self.find(name) {
+            let inode_id: u32 = inode.get_inode_id();
+            let nlink = self.nlink_count(inode_id);
+            if !self.remove_dir_entry(name) {
+                return -1;
+            }
+            if nlink == 1 {
+                inode.clear();
+                let mut fs = self.fs.lock();
+                fs.dealloc_inode(inode_id);
+            }
+            block_cache_sync_all();
+            0
+        }else {
+            -1
+        }
+        
+    }
 }
