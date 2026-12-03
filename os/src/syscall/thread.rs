@@ -50,6 +50,10 @@ pub fn sys_thread_create(entry: usize, arg: usize) -> isize {
         trap_handler as usize,
     );
     (*new_task_trap_cx).x[10] = arg;
+    let mutex_len = process_inner.deadlock.mutex_available.len();
+    let semaphore_len = process_inner.deadlock.semaphore_available.len();
+    process_inner.deadlock.enlarge_mutex(mutex_len, new_task_tid);
+    process_inner.deadlock.enlarge_semaphore(semaphore_len, new_task_tid + 1);
     new_task_tid as isize
 }
 /// get current thread id syscall
